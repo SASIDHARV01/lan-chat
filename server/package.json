@@ -1,0 +1,25 @@
+{
+  "name": "server",
+  "version": "2.0.0",
+  "description": "LAN Chat server - cloud DB + Google Sign-In + real email",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node index.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cors": "^2.8.6",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "google-auth-library": "^9.11.0",
+    "jsonwebtoken": "^9.0.3",
+    "mongoose": "^8.5.1",
+    "nodemailer": "^9.0.1",
+    "socket.io": "^4.8.3",
+    "uuid": "^14.0.0"
+  }
+}
