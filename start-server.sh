@@ -1,4 +1,4 @@
 #!/bin/bash
-echo "🌐 Starting LAN Chat Server..."
+set -e
 cd "$(dirname "$0")/server"
-node index.js
+npm start

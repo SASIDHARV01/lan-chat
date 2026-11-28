@@ -10,8 +10,8 @@ async function connectDB() {
   mongoose.set('strictQuery', true);
 
   try {
-    await mongoose.connect(uri);
-    console.log('✅ Connected to MongoDB Atlas');
+    await mongoose.connect(uri, { serverSelectionTimeoutMS: 8000 });
+    console.log('✅ Connected to MongoDB');
   } catch (err) {
     console.error('❌ MongoDB connection failed:', err.message);
     process.exit(1);

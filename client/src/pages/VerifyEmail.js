@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { useAuth } from '../context/AuthContext';
+import Icon from '../components/Icon';
 import './Auth.css';
 
 export default function VerifyEmail({ userId, email }) {
@@ -67,11 +68,12 @@ export default function VerifyEmail({ userId, email }) {
       className="auth-card"
       initial={{ opacity: 0, y: 16, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: -5 }}
       transition={{ duration: 0.35, ease: 'easeOut' }}
     >
       <div className="auth-logo">
-        <span className="logo-icon">⬡</span>
-        <span className="logo-text">LAN Chat</span>
+        <span className="brand-mark"><Icon name="wifi" size={22} /></span>
+        <span className="logo-text">LanChat</span>
       </div>
 
       <div className="verify-icon">✉️</div>
@@ -82,8 +84,8 @@ export default function VerifyEmail({ userId, email }) {
       </p>
 
       <form onSubmit={handleSubmit} className="auth-form">
-        {error   && <motion.div className="error-msg" initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }}>{error}</motion.div>}
-        {success && <motion.div className="success-msg" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }}>{success}</motion.div>}
+        {error   && <motion.div className="error-msg" role="alert" initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }}>{error}</motion.div>}
+        {success && <motion.div className="success-msg" role="status" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }}>{success}</motion.div>}
 
         <div className="otp-grid">
           {otp.map((digit, i) => (
@@ -92,6 +94,7 @@ export default function VerifyEmail({ userId, email }) {
               ref={el => inputs.current[i] = el}
               type="text"
               inputMode="numeric"
+              aria-label={`Verification code digit ${i + 1}`}
               maxLength={1}
               value={digit}
               onChange={e => handleOtpChange(i, e.target.value)}

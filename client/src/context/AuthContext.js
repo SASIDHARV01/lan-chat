@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 
 const AuthContext = createContext(null);
 
@@ -11,13 +11,28 @@ export function AuthProvider({ children, serverURL }) {
     const savedToken = localStorage.getItem('lanchat_token');
     const savedUser  = localStorage.getItem('lanchat_user');
     if (savedToken && savedUser) {
-      setToken(savedToken);
-      setUser(JSON.parse(savedUser));
+      try {
+        const parsedUser = JSON.parse(savedUser);
+        if (parsedUser?.id && parsedUser?.name) {
+          setToken(savedToken);
+          setUser(parsedUser);
+        }
+      } catch {
+        localStorage.removeItem('lanchat_token');
+        localStorage.removeItem('lanchat_user');
+      }
     }
     setReady(true);
   }, []);
 
-  async function apiFetch(path, options = {}) {
+  const logout = useCallback(() => {
+    setToken(null);
+    setUser(null);
+    localStorage.removeItem('lanchat_token');
+    localStorage.removeItem('lanchat_user');
+  }, []);
+
+  const apiFetch = useCallback(async (path, options = {}) => {
     const res = await fetch(`${serverURL}${path}`, {
       ...options,
       headers: {
@@ -26,10 +41,13 @@ export function AuthProvider({ children, serverURL }) {
         ...options.headers
       }
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Request failed');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (res.status === 401 && token) logout();
+      throw Object.assign(new Error(data.error || 'Request failed'), { data });
+    }
     return data;
-  }
+  }, [serverURL, token, logout]);
 
   function persistSession(data) {
     setToken(data.token);
@@ -47,11 +65,13 @@ export function AuthProvider({ children, serverURL }) {
     return data;
   }
 
-  async function register(phone, email, name, password) {
-    return apiFetch('/api/auth/register', {
+  async function register(phone, email, name, password, inviteCode) {
+    const data = await apiFetch('/api/auth/register', {
       method: 'POST',
-      body: JSON.stringify({ phone, email, name, password })
+      body: JSON.stringify({ phone, email, name, password, inviteCode })
     });
+    if (data.token) persistSession(data);
+    return data;
   }
 
   async function verifyEmail(userId, otp) {
@@ -88,13 +108,6 @@ export function AuthProvider({ children, serverURL }) {
     });
     persistSession(data);
     return data;
-  }
-
-  function logout() {
-    setToken(null);
-    setUser(null);
-    localStorage.removeItem('lanchat_token');
-    localStorage.removeItem('lanchat_user');
   }
 
   return (

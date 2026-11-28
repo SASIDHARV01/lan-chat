@@ -1,63 +1,63 @@
-/**
- * ── Network identity ─────────────────────────────────────────────────────
- *
- * The old version of this app only worked if you personally ran the
- * Node server on a laptop connected to the office/home WiFi — every
- * device's private IP (192.168.x.x etc.) was checked against the
- * subnet, and non-LAN requests were rejected outright.
- *
- * Now that the app is backed by a cloud database, the server itself can
- * run anywhere (your laptop, Render, Railway, a VPS...). Devices no
- * longer reach it over the local subnet — they reach it over the
- * internet. So "only chat with people on the same WiFi" can no longer
- * mean "same private IP range". Instead we identify a WiFi network by
- * the ONE public IP address its router shares with the internet:
- * every device connected to the same router (phone, laptop, etc.) is
- * NATed behind that same public IP, so they all present the same
- * address to our server. That address becomes the `networkId` that
- * rooms, messages, and presence are scoped to.
- *
- * If the server happens to be accessed over a real private IP (e.g.
- * you're testing everything on one machine's LAN, no cloud involved),
- * we fall back to grouping by subnet (first 3 octets) so local dev
- * still works exactly like the previous version.
- */
+const { networkInterfaces } = require('os');
+const { BlockList, isIPv4 } = require('net');
 
-function cleanIP(ip) {
-  if (!ip) return '0.0.0.0';
+function cleanIP(ip = '') {
   return ip.replace(/^::ffff:/, '').replace(/^::1$/, '127.0.0.1');
 }
 
-function isPrivateIP(addr) {
-  if (addr === '127.0.0.1' || addr === 'localhost') return true;
-  const parts = addr.split('.').map(Number);
-  if (parts.length !== 4 || parts.some(Number.isNaN)) return false;
-  const [a, b] = parts;
-  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+function lanInterfaces() {
+  return Object.entries(networkInterfaces()).flatMap(([name, entries]) => entries
+    .filter(entry => entry.family === 'IPv4' && !entry.internal && entry.cidr)
+    .map(entry => ({ name, address: entry.address, prefix: Number(entry.cidr.split('/')[1]) })));
 }
 
-/**
- * Returns a stable identifier for "the WiFi network this request came from".
- */
-function getNetworkId(rawIp) {
-  const ip = cleanIP(rawIp);
+function networkFor(connection) {
+  const peer = cleanIP(connection.remoteAddress);
+  if (!isIPv4(peer)) return null;
 
-  if (isPrivateIP(ip)) {
-    // Same physical LAN in dev/self-hosted mode -> group by subnet.
-    const parts = ip.split('.');
-    if (parts.length === 4) return `lan-${parts[0]}.${parts[1]}.${parts[2]}`;
-    return 'lan-local';
+  const interfaces = lanInterfaces();
+  const loopback = peer.startsWith('127.');
+  const local = cleanIP(connection.localAddress);
+  let iface = interfaces.find(entry => entry.address === local);
+
+  if (loopback && !iface) {
+    const configured = process.env.LAN_INTERFACE;
+    iface = configured
+      ? interfaces.find(entry => entry.name === configured)
+      : interfaces.length === 1 ? interfaces[0] : undefined;
   }
 
-  // Public IP = the router's WAN address = a stand-in for "this WiFi network".
-  return `net-${ip}`;
+  if (!loopback) {
+    if (!iface) return null;
+    const subnet = new BlockList();
+    subnet.addSubnet(iface.address, iface.prefix);
+    if (!subnet.check(peer)) return null;
+  }
+
+  const address = iface?.address || '127.0.0.1';
+  return {
+    networkId: process.env.LAN_NETWORK_ID || 'lan-' + address.split('.').slice(0, 3).join('.'),
+    deviceAddress: loopback ? address : peer
+  };
+}
+
+function networkIdFor(connection) {
+  return networkFor(connection)?.networkId || null;
 }
 
 function attachNetworkId(req, res, next) {
-  const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress;
-  req.networkId = getNetworkId(ip);
-  req.clientIP = cleanIP(ip);
+  const network = networkFor(req.socket);
+  if (!network) return res.status(403).json({ error: 'Connect from the LAN hosting this chat' });
+  req.networkId = network.networkId;
+  req.deviceAddress = network.deviceAddress;
   next();
 }
 
-module.exports = { attachNetworkId, getNetworkId, cleanIP, isPrivateIP };
+function originAllowed(req) {
+  const origin = req.headers.origin;
+  if (!origin || origin === process.env.CLIENT_ORIGIN) return true;
+  const protocol = req.socket.encrypted ? 'https' : 'http';
+  return origin === `${protocol}://${req.headers.host}`;
+}
+
+module.exports = { attachNetworkId, networkFor, networkIdFor, originAllowed };

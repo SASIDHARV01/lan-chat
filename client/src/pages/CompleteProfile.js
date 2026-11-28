@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { useAuth } from '../context/AuthContext';
+import Icon from '../components/Icon';
 import './Auth.css';
 
 export default function CompleteProfile({ tempToken, name, email }) {
@@ -28,11 +29,12 @@ export default function CompleteProfile({ tempToken, name, email }) {
       className="auth-card"
       initial={{ opacity: 0, y: 16, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: -5 }}
       transition={{ duration: 0.35, ease: 'easeOut' }}
     >
       <div className="auth-logo">
-        <span className="logo-icon">⬡</span>
-        <span className="logo-text">LAN Chat</span>
+        <span className="brand-mark"><Icon name="wifi" size={22} /></span>
+        <span className="logo-text">LanChat</span>
       </div>
       <div className="verify-icon">📱</div>
       <h1 className="auth-title">One last step</h1>
@@ -43,15 +45,15 @@ export default function CompleteProfile({ tempToken, name, email }) {
 
       <form onSubmit={handleSubmit} className="auth-form">
         {error && (
-          <motion.div className="error-msg" initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }}>
+          <motion.div className="error-msg" role="alert" initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }}>
             {error}
           </motion.div>
         )}
 
         <div className="field">
-          <label>Phone Number</label>
+          <label htmlFor="profile-phone">Phone number</label>
           <input
-            type="tel"
+            id="profile-phone" type="tel" autoComplete="tel"
             placeholder="+91 98765 43210"
             value={phone}
             onChange={e => setPhone(e.target.value)}

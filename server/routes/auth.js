@@ -1,24 +1,23 @@
 const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
+const { createHash, randomInt, randomUUID, timingSafeEqual } = require('crypto');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const Otp = require('../models/Otp');
-const { generateToken, verifyToken } = require('../middleware/auth');
+const { generateToken, verifyToken, jwtSecret } = require('../middleware/auth');
 const { sendEmail, otpEmailHTML } = require('../utils/email');
 const { verifyGoogleToken } = require('../utils/googleAuth');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'lan-chat-secret-change-in-production';
-
 function generateOTP() {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+  return randomInt(100000, 1000000).toString();
 }
 
 function publicUser(u) {
   return {
     id: u._id,
     name: u.name,
-    email: u.email,
+    email: u.email?.endsWith('@lanchat.invalid') ? undefined : u.email,
     phone: u.phone,
     avatar: u.avatar,
     avatarColor: u.avatarColor
@@ -41,52 +40,81 @@ async function issueOtp(user) {
   });
 }
 
-// ── POST /api/auth/register ────────────────────────────────────────────
+function sessionFor(user) {
+  return {
+    token: generateToken({ id: user._id.toString(), name: user.name }),
+    user: publicUser(user)
+  };
+}
+
+function validInvite(value, expected) {
+  if (typeof value !== 'string' || value.length > 256) return false;
+  const digest = input => createHash('sha256').update(input).digest();
+  return timingSafeEqual(digest(value.trim()), digest(expected));
+}
+
 router.post('/register', async (req, res) => {
   try {
-    const { phone, email, name, password } = req.body;
-    if (!phone || !email || !name || !password) {
-      return res.status(400).json({ error: 'phone, email, name, and password are required' });
+    const { phone, email, name, password, inviteCode } = req.body || {};
+    const invite = process.env.LAN_INVITE_CODE?.trim();
+    if ([phone, name, password].some(value => typeof value !== 'string' || !value.trim())) {
+      return res.status(400).json({ error: 'Name, phone number, and password are required' });
     }
-    if (!/^\+?[\d\s\-]{10,15}$/.test(phone)) {
-      return res.status(400).json({ error: 'Invalid phone number format' });
+    if (!/^\+?[\d\s-]{10,15}$/.test(phone)) return res.status(400).json({ error: 'Invalid phone number format' });
+    if (password.length < 6 || Buffer.byteLength(password, 'utf8') > 72) {
+      return res.status(400).json({ error: 'Use a password of at least 6 characters and at most 72 bytes' });
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return res.status(400).json({ error: 'Invalid email address' });
-    }
-    if (password.length < 6) {
-      return res.status(400).json({ error: 'Password must be at least 6 characters' });
+    if (invite && !validInvite(inviteCode, invite)) {
+      return res.status(403).json({ error: 'Enter the invite code from your host' });
     }
 
     const cleanPhone = phone.replace(/\s/g, '');
-    const cleanEmail = email.toLowerCase();
-
-    if (await User.findOne({ phone: cleanPhone })) {
-      return res.status(409).json({ error: 'Phone number already registered' });
-    }
-    if (await User.findOne({ email: cleanEmail })) {
-      return res.status(409).json({ error: 'Email already registered' });
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (!invite && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Enter a valid email address' });
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
-    const user = await User.create({
-      phone: cleanPhone,
-      email: cleanEmail,
-      name: name.trim(),
-      password: hashedPassword,
-      avatar: name.trim()[0].toUpperCase(),
-      emailVerified: false
-    });
+    let user = await User.findOne({ phone: cleanPhone });
+    if (user) {
+      const pending = !user.emailVerified && !user.lanApproved && user.password;
+      const samePassword = pending && await bcrypt.compare(password, user.password);
+      if (!samePassword || (!invite && user.email !== cleanEmail)) {
+        return res.status(409).json({ error: 'This phone number is registered. Sign in to continue.' });
+      }
+      if (invite) {
+        user.lanApproved = true;
+        await user.save();
+      }
+    } else {
+      if (!invite && await User.findOne({ email: cleanEmail })) {
+        return res.status(409).json({ error: 'Email already registered' });
+      }
 
-    await issueOtp(user);
+      user = await User.create({
+        phone: cleanPhone,
+        email: invite ? `lan-${randomUUID()}@lanchat.invalid` : cleanEmail,
+        name: name.trim(),
+        password: await bcrypt.hash(password, 10),
+        avatar: Array.from(name.trim())[0].toUpperCase(),
+        lanApproved: Boolean(invite)
+      });
+    }
 
-    res.status(201).json({
-      message: 'Account created! Check your email for the verification code.',
-      userId: user._id
-    });
-  } catch (err) {
-    console.error('Register error:', err);
-    res.status(500).json({ error: err.message || 'Server error during registration' });
+    if (invite) return res.status(201).json(sessionFor(user));
+
+    try {
+      await issueOtp(user);
+    } catch (error) {
+      console.error('LanChat signup email delivery failed:', error.message);
+      return res.status(502).json({
+        error: 'Your account was saved, but the verification email could not be sent. Contact the host, then sign in to request another code.'
+      });
+    }
+    res.status(201).json({ userId: user._id });
+  } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ error: 'This phone number or email is registered. Sign in to continue.' });
+    console.error('Register error:', error.message);
+    res.status(500).json({ error: 'Could not create the account. Try again.' });
   }
 });
 
@@ -98,7 +126,7 @@ router.post('/verify-email', async (req, res) => {
 
     const user = await User.findById(userId);
     if (!user) return res.status(404).json({ error: 'User not found' });
-    if (user.emailVerified) return res.status(400).json({ error: 'Email already verified' });
+    if (user.emailVerified || user.lanApproved) return res.status(400).json({ error: 'This account is already active' });
 
     const otpEntry = await Otp.findOne({ userId, used: false }).sort({ createdAt: -1 });
     if (!otpEntry) return res.status(400).json({ error: 'No pending verification found. Request a new code.' });
@@ -124,17 +152,20 @@ router.post('/verify-email', async (req, res) => {
 
 // ── POST /api/auth/resend-otp ──────────────────────────────────────────
 router.post('/resend-otp', async (req, res) => {
+  if (process.env.LAN_INVITE_CODE?.trim()) {
+    return res.status(409).json({ error: 'This LanChat host uses invite signup. Go to Create account to finish setup.' });
+  }
   try {
     const { userId } = req.body;
     const user = await User.findById(userId);
     if (!user) return res.status(404).json({ error: 'User not found' });
-    if (user.emailVerified) return res.status(400).json({ error: 'Email already verified' });
+    if (user.emailVerified || user.lanApproved) return res.status(400).json({ error: 'This account is already active' });
 
     await issueOtp(user);
     res.json({ message: 'New code sent to your email!' });
   } catch (err) {
-    console.error('Resend error:', err);
-    res.status(500).json({ error: err.message || 'Failed to resend code' });
+    console.error('Resend error:', err.message);
+    res.status(502).json({ error: 'The verification email could not be sent. Contact the host and try again.' });
   }
 });
 
@@ -142,18 +173,21 @@ router.post('/resend-otp', async (req, res) => {
 router.post('/login', async (req, res) => {
   try {
     const { phone, password } = req.body;
-    if (!phone || !password) return res.status(400).json({ error: 'phone and password are required' });
+    if (typeof phone !== 'string' || typeof password !== 'string' || !phone || !password) return res.status(400).json({ error: 'phone and password are required' });
 
     const user = await User.findOne({ phone: phone.replace(/\s/g, '') });
     if (!user || !user.password) {
       return res.status(401).json({ error: 'No account found with this phone number' });
     }
-    if (!user.emailVerified) {
-      return res.status(403).json({ error: 'Email not verified', userId: user._id, requiresVerification: true });
-    }
-
     const valid = await bcrypt.compare(password, user.password);
     if (!valid) return res.status(401).json({ error: 'Incorrect password' });
+
+    if (!user.emailVerified && !user.lanApproved) {
+      if (process.env.LAN_INVITE_CODE?.trim()) {
+        return res.status(403).json({ error: 'Finish setup through Create account with your existing phone number, password, and the host’s invite code.' });
+      }
+      return res.status(403).json({ error: 'Email not verified', userId: user._id, email: user.email, requiresVerification: true });
+    }
 
     user.lastSeen = new Date();
     await user.save();
@@ -191,7 +225,7 @@ router.post('/google', async (req, res) => {
       if (!user.phone) {
         const tempToken = jwt.sign(
           { purpose: 'complete-profile', googleId: g.googleId, email: g.email, name: g.name },
-          JWT_SECRET,
+          jwtSecret(),
           { expiresIn: '15m' }
         );
         return res.json({ needsPhone: true, tempToken, name: g.name, email: g.email });
@@ -205,7 +239,7 @@ router.post('/google', async (req, res) => {
     // Brand new Google user — still need a phone number before we finish.
     const tempToken = jwt.sign(
       { purpose: 'complete-profile', googleId: g.googleId, email: g.email, name: g.name },
-      JWT_SECRET,
+      jwtSecret(),
       { expiresIn: '15m' }
     );
     res.json({ needsPhone: true, tempToken, name: g.name, email: g.email });
@@ -227,7 +261,7 @@ router.post('/google/complete', async (req, res) => {
 
     let decoded;
     try {
-      decoded = jwt.verify(tempToken, JWT_SECRET);
+      decoded = jwt.verify(tempToken, jwtSecret());
     } catch {
       return res.status(401).json({ error: 'Session expired, please sign in with Google again' });
     }
@@ -265,10 +299,8 @@ router.post('/google/complete', async (req, res) => {
 });
 
 // ── GET /api/auth/me ────────────────────────────────────────────────────
-router.get('/me', verifyToken, async (req, res) => {
-  const user = await User.findById(req.user.id);
-  if (!user) return res.status(404).json({ error: 'User not found' });
-  res.json({ user: publicUser(user) });
+router.get('/me', verifyToken, (req, res) => {
+  res.json({ user: publicUser(req.user) });
 });
 
 module.exports = router;

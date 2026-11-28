@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { useAuth } from '../context/AuthContext';
-import GoogleButton from '../components/GoogleButton';
+import GoogleButton, { googleAvailable } from '../components/GoogleButton';
+import Icon from '../components/Icon';
 import './Auth.css';
 
 export default function Login({ onSwitchToRegister, onNeedVerify, onNeedPhone }) {
@@ -20,8 +21,8 @@ export default function Login({ onSwitchToRegister, onNeedVerify, onNeedPhone })
     try {
       await login(phone, password);
     } catch (err) {
-      if (err.message === 'Email not verified') {
-        onNeedVerify(null, '');
+      if (err.data?.requiresVerification) {
+        onNeedVerify(err.data.userId, err.data.email);
       } else {
         setError(err.message);
       }
@@ -50,33 +51,36 @@ export default function Login({ onSwitchToRegister, onNeedVerify, onNeedPhone })
       className="auth-card"
       initial={{ opacity: 0, y: 16, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: -5 }}
       transition={{ duration: 0.35, ease: 'easeOut' }}
     >
       <div className="auth-logo">
-        <span className="logo-icon">⬡</span>
-        <span className="logo-text">LAN Chat</span>
+        <span className="brand-mark"><Icon name="wifi" size={22} /></span>
+        <span className="logo-text">LanChat</span>
       </div>
       <h1 className="auth-title">Welcome back</h1>
       <p className="auth-sub">Sign in to chat with people on your WiFi</p>
 
-      <div className="google-slot">
-        <GoogleButton onCredential={handleGoogleCredential} text="signin_with" />
-        {googleLoading && <div className="google-loading">Signing in…</div>}
-      </div>
+      {googleAvailable && <>
+        <div className="google-slot">
+          <GoogleButton onCredential={handleGoogleCredential} text="signin_with" />
+          {googleLoading && <div className="google-loading">Signing in…</div>}
+        </div>
 
-      <div className="divider"><span>or</span></div>
+        <div className="divider"><span>or</span></div>
+      </>}
 
       <form onSubmit={handleSubmit} className="auth-form">
         {error && (
-          <motion.div className="error-msg" initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }}>
+          <motion.div className="error-msg" role="alert" initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }}>
             {error}
           </motion.div>
         )}
 
         <div className="field">
-          <label>Phone Number</label>
+          <label htmlFor="login-phone">Phone number</label>
           <input
-            type="tel"
+            id="login-phone" type="tel" autoComplete="username"
             placeholder="+91 98765 43210"
             value={phone}
             onChange={e => setPhone(e.target.value)}
@@ -85,9 +89,9 @@ export default function Login({ onSwitchToRegister, onNeedVerify, onNeedPhone })
         </div>
 
         <div className="field">
-          <label>Password</label>
+          <label htmlFor="login-password">Password</label>
           <input
-            type="password"
+            id="login-password" type="password" autoComplete="current-password"
             placeholder="Your password"
             value={password}
             onChange={e => setPassword(e.target.value)}
@@ -111,9 +115,6 @@ export default function Login({ onSwitchToRegister, onNeedVerify, onNeedPhone })
         </p>
       </form>
 
-      <div className="lan-badge">
-        📶 Only people on your current WiFi network can chat with you
-      </div>
     </motion.div>
   );
 }

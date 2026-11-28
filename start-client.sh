@@ -1,5 +1,4 @@
 #!/bin/bash
-echo "🖥️  Starting LAN Chat Client (dev mode)..."
-echo "   Make sure the server is running first!"
+set -e
 cd "$(dirname "$0")/client"
-REACT_APP_SERVER_URL=http://localhost:3001 npm start
+REACT_APP_SERVER_URL="${REACT_APP_SERVER_URL-}" npm start

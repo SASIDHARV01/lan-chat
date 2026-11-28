@@ -1,172 +1,181 @@
-const jwt = require('jsonwebtoken');
+const { isObjectIdOrHexString } = require('mongoose');
 const Room = require('./models/Room');
 const Message = require('./models/Message');
 const Conversation = require('./models/Conversation');
 const User = require('./models/User');
 const presence = require('./presence');
-const { getNetworkId } = require('./middleware/network');
+const { resolveSession } = require('./middleware/auth');
+const { networkFor } = require('./middleware/network');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'lan-chat-secret-change-in-production';
+const roomChannel = id => `room:${id}`;
+const userChannel = (network, id) => `user:${network}:${id}`;
 
-function dmRoomName(networkId, conversationId) {
-  return `dm:${networkId}:${conversationId}`;
+function deviceName(agent = '') {
+  if (/iPhone/i.test(agent)) return 'iPhone';
+  if (/iPad/i.test(agent)) return 'iPad';
+  if (/Android/i.test(agent)) return 'Android';
+  if (/Windows/i.test(agent)) return 'Windows PC';
+  if (/Macintosh/i.test(agent)) return 'Mac';
+  if (/Linux/i.test(agent)) return 'Linux device';
+  return 'Connected device';
 }
 
 module.exports = function socketHandler(io) {
-  io.use((socket, next) => {
-    const rawIp = socket.handshake.headers['x-forwarded-for']?.split(',')[0].trim()
-      || socket.handshake.address;
-    socket.networkId = getNetworkId(rawIp);
-
-    const token = socket.handshake.auth?.token;
-    if (!token) return next(new Error('AUTH_REQUIRED'));
+  io.use(async (socket, next) => {
+    const peer = networkFor(socket.request.socket);
+    if (!peer) return next(new Error('NETWORK_REQUIRED'));
+    socket.networkId = peer.networkId;
+    socket.deviceAddress = peer.deviceAddress;
 
     try {
-      socket.user = jwt.verify(token, JWT_SECRET);
+      const account = await resolveSession(socket.handshake.auth?.token);
+      if (!account) return next(new Error('INVALID_TOKEN'));
+      socket.user = account;
       next();
     } catch {
-      next(new Error('INVALID_TOKEN'));
+      next(new Error('SESSION_UNAVAILABLE'));
     }
   });
 
-  io.on('connection', (socket) => {
-    const user = socket.user;
-    const networkId = socket.networkId;
-    console.log(`✅ ${user.name} connected on network ${networkId}`);
+  io.on('connection', socket => {
+    const { user, networkId, deviceAddress } = socket;
+    const { id: userId, name } = user;
+    const network = `network:${networkId}`;
+    const avatar = Array.from(name)[0].toUpperCase();
+    const label = deviceName(socket.handshake.headers['user-agent']);
+    let roomId = null;
+    let conversation = null;
+    let selection = 0;
 
-    User.findByIdAndUpdate(user.id, { lastSeen: new Date() }).catch(() => {});
+    function updatePresence() {
+      presence.setOnline(socket.id, {
+        userId, name, avatar, avatarColor: '#6366f1', networkId, roomId, deviceAddress, deviceName: label
+      });
+    }
 
-    presence.setOnline(socket.id, {
-      userId: user.id,
-      name: user.name,
-      avatar: user.name[0].toUpperCase(),
-      avatarColor: '#6366f1',
-      networkId,
-      roomId: null
-    });
+    function publishRoom(id) {
+      if (id) io.to(roomChannel(id)).emit('online_users', { roomId: id, users: presence.usersInRoom(networkId, id) });
+    }
 
-    // Tell everyone else on this network that this user showed up
-    socket.to(`network:${networkId}`).emit('network_user_online', {
-      userId: user.id, name: user.name
-    });
-    socket.join(`network:${networkId}`);
+    function recordLastSeen() {
+      User.findByIdAndUpdate(userId, { lastSeen: new Date() }).catch(() => {});
+    }
 
-    // ── Join a room ────────────────────────────────────────────────────
-    socket.on('join_room', async ({ roomId }) => {
-      try {
-        const room = await Room.findOne({ _id: roomId, networkId });
-        if (!room) return socket.emit('error', { message: 'Room not found on your network' });
-
-        const prev = presence.onlineBySocket.get(socket.id);
-        if (prev?.roomId) {
-          socket.leave(`room:${prev.roomId}`);
-          io.to(`room:${prev.roomId}`).emit('user_left', { userId: user.id, name: user.name });
-          broadcastRoomPresence(io, networkId, prev.roomId);
+    function respond(event, handler) {
+      socket.on(event, async (data, acknowledge) => {
+        const reply = typeof acknowledge === 'function'
+          ? acknowledge
+          : result => { if (result.error) socket.emit('error', { message: result.error }); };
+        if (!data || typeof data !== 'object' || Array.isArray(data)) return reply({ error: 'Invalid chat request' });
+        try {
+          reply(await handler(data));
+        } catch (error) {
+          console.error(`LanChat ${event}:`, error.message);
+          reply({ error: 'Something went wrong. Try again.' });
         }
+      });
+    }
 
-        socket.join(`room:${roomId}`);
-        presence.setOnline(socket.id, { ...presence.onlineBySocket.get(socket.id), roomId });
+    function switchThread(nextRoom, nextConversation) {
+      const previous = roomId;
+      if (previous && previous !== nextRoom) socket.leave(roomChannel(previous));
+      if (nextRoom && previous !== nextRoom) socket.join(roomChannel(nextRoom));
+      roomId = nextRoom;
+      conversation = nextConversation;
+      updatePresence();
+      if (previous !== nextRoom) publishRoom(previous);
+      publishRoom(nextRoom);
+    }
 
-        socket.emit('joined_room', { roomId, room });
-        io.to(`room:${roomId}`).emit('user_joined', { userId: user.id, name: user.name });
-        broadcastRoomPresence(io, networkId, roomId);
-      } catch (err) {
-        socket.emit('error', { message: 'Could not join room' });
+    function directChannel(thread) {
+      return io.to(thread.participantIds.map(id => userChannel(networkId, id)));
+    }
+
+    socket.join(network);
+    socket.join(userChannel(networkId, userId));
+    updatePresence();
+    recordLastSeen();
+    socket.to(network).emit('network_presence_changed');
+
+    respond('join_room', async ({ roomId: id }) => {
+      const request = ++selection;
+      if (!isObjectIdOrHexString(id)) return { error: 'Room not found' };
+      const room = await Room.findOne({ _id: id, networkId });
+      if (request !== selection || !socket.connected) return { error: 'Room selection changed' };
+      if (!room) return { error: 'Room not found' };
+      switchThread(id, null);
+      return { ok: true };
+    });
+
+    respond('join_conversation', async ({ conversationId }) => {
+      const request = ++selection;
+      if (!isObjectIdOrHexString(conversationId)) return { error: 'Conversation not found' };
+      const thread = await Conversation.findOne({ _id: conversationId, networkId, participantIds: userId });
+      if (request !== selection || !socket.connected) return { error: 'Conversation selection changed' };
+      if (!thread) return { error: 'Conversation not found' };
+      switchThread(null, thread);
+      return { ok: true };
+    });
+
+    function contentFor(value) {
+      return typeof value === 'string' && value.length <= 4000 ? value.trim() : '';
+    }
+
+    respond('send_message', async ({ roomId: id, content: value }) => {
+      const content = contentFor(value);
+      if (!content) return { error: 'Enter a message of up to 4,000 characters' };
+      if (!roomId || roomId !== id) return { error: 'Join this room before sending a message' };
+
+      const message = await Message.create({
+        networkId, scope: 'room', roomId: id, senderId: userId, senderName: name, senderAvatar: avatar, content
+      });
+      io.to(roomChannel(id)).emit('new_message', message);
+      return { ok: true, message };
+    });
+
+    respond('send_dm', async ({ conversationId, content: value }) => {
+      const content = contentFor(value);
+      if (!content) return { error: 'Enter a message of up to 4,000 characters' };
+      const thread = conversation;
+      if (!thread || thread.id !== conversationId) return { error: 'Open this conversation before sending' };
+
+      const otherId = thread.participantIds.find(id => id.toString() !== userId);
+      if (!presence.isUserOnline(networkId, otherId?.toString())) return { error: 'This person is offline. Your draft was kept.' };
+      if (!await User.exists(User.activeAccountFilter({ _id: otherId }))) {
+        return { error: 'This account is unavailable. Your draft was kept.' };
       }
-    });
 
-    // ── Room message ───────────────────────────────────────────────────
-    socket.on('send_message', async ({ roomId, content }) => {
-      if (!content?.trim()) return;
-      const current = presence.onlineBySocket.get(socket.id);
-      if (current?.roomId !== roomId) return socket.emit('error', { message: 'Not in this room' });
-
+      const message = await Message.create({
+        networkId, scope: 'dm', conversationId, senderId: userId, senderName: name, senderAvatar: avatar, content
+      });
+      directChannel(thread).emit('new_dm', message);
       try {
-        const message = await Message.create({
-          networkId,
-          scope: 'room',
-          roomId,
-          senderId: user.id,
-          senderName: user.name,
-          senderAvatar: user.name[0].toUpperCase(),
-          content: content.trim()
-        });
-        io.to(`room:${roomId}`).emit('new_message', message);
-      } catch (err) {
-        socket.emit('error', { message: 'Failed to send message' });
+        await Conversation.updateOne(
+          { _id: conversationId, lastMessageAt: { $lte: message.createdAt } },
+          { lastMessageAt: message.createdAt, lastMessagePreview: content.slice(0, 80) }
+        );
+      } catch (error) {
+        console.error('LanChat could not update conversation preview:', error.message);
       }
+      directChannel(thread).emit('conversation_updated');
+      return { ok: true, message };
     });
 
-    // ── DM: join a conversation thread ─────────────────────────────────
-    socket.on('join_conversation', async ({ conversationId }) => {
-      const convo = await Conversation.findOne({ _id: conversationId, networkId, participantIds: user.id });
-      if (!convo) return socket.emit('error', { message: 'Conversation not found on your network' });
-      socket.join(dmRoomName(networkId, conversationId));
-      socket.emit('joined_conversation', { conversationId });
-    });
-
-    // ── DM: send message ───────────────────────────────────────────────
-    socket.on('send_dm', async ({ conversationId, content }) => {
-      if (!content?.trim()) return;
-      try {
-        const convo = await Conversation.findOne({ _id: conversationId, networkId, participantIds: user.id });
-        if (!convo) return socket.emit('error', { message: 'Conversation not found on your network' });
-
-        const otherId = convo.participantIds.find(id => id.toString() !== user.id);
-        if (!presence.isUserOnline(networkId, otherId?.toString())) {
-          return socket.emit('error', { message: 'That user just left the network — message not sent' });
+    for (const [event, outbound] of [['typing_start', 'user_typing'], ['typing_stop', 'user_stopped_typing']]) {
+      socket.on(event, data => {
+        if (roomId && data?.roomId === roomId) {
+          socket.to(roomChannel(roomId)).emit(outbound, { userId, name, roomId });
+        } else if (conversation && data?.conversationId === conversation.id) {
+          directChannel(conversation).except(userChannel(networkId, userId)).emit(outbound, { userId, name, conversationId: conversation.id });
         }
+      });
+    }
 
-        const message = await Message.create({
-          networkId,
-          scope: 'dm',
-          conversationId,
-          senderId: user.id,
-          senderName: user.name,
-          senderAvatar: user.name[0].toUpperCase(),
-          content: content.trim()
-        });
-
-        convo.lastMessageAt = new Date();
-        convo.lastMessagePreview = content.trim().slice(0, 80);
-        await convo.save();
-
-        io.to(dmRoomName(networkId, conversationId)).emit('new_dm', message);
-      } catch (err) {
-        socket.emit('error', { message: 'Failed to send message' });
-      }
-    });
-
-    // ── Typing indicators (rooms + DMs) ────────────────────────────────
-    socket.on('typing_start', ({ roomId, conversationId }) => {
-      const target = roomId ? `room:${roomId}` : dmRoomName(networkId, conversationId);
-      socket.to(target).emit('user_typing', { userId: user.id, name: user.name, conversationId });
-    });
-    socket.on('typing_stop', ({ roomId, conversationId }) => {
-      const target = roomId ? `room:${roomId}` : dmRoomName(networkId, conversationId);
-      socket.to(target).emit('user_stopped_typing', { userId: user.id, conversationId });
-    });
-
-    // ── Disconnect ──────────────────────────────────────────────────────
     socket.on('disconnect', () => {
-      const info = presence.onlineBySocket.get(socket.id);
-      if (info?.roomId) {
-        io.to(`room:${info.roomId}`).emit('user_left', { userId: user.id, name: user.name });
-        broadcastRoomPresence(io, networkId, info.roomId);
-      }
       presence.removeSocket(socket.id);
-
-      // Only announce "offline" if the user has no other sockets on this network
-      if (!presence.isUserOnline(networkId, user.id)) {
-        socket.to(`network:${networkId}`).emit('network_user_offline', { userId: user.id });
-      }
-
-      User.findByIdAndUpdate(user.id, { lastSeen: new Date() }).catch(() => {});
-      console.log(`❌ ${user.name} disconnected`);
+      publishRoom(roomId);
+      io.to(network).emit('network_presence_changed');
+      recordLastSeen();
     });
   });
 };
-
-function broadcastRoomPresence(io, networkId, roomId) {
-  io.to(`room:${roomId}`).emit('online_users', { users: presence.usersInRoom(networkId, roomId) });
-}

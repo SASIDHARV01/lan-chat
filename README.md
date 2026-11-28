@@ -1,128 +1,41 @@
-# LAN Chat v2
+# LanChat
 
-Chat with people on your WiFi — rooms, direct messages, Google sign-in, real
-email verification, and a cloud database. No terminal OTPs, no local JSON file.
+LanChat is a browser-based messenger for devices on the same local network. It supports shared rooms, direct messages, typing indicators, live presence, and message history.
 
-## What changed from v1
+The React client, Express API, and Socket.IO endpoint are served from the same address. Socket.IO starts with HTTP polling and upgrades to WebSocket when available. MongoDB stores accounts and messages. Keep one LanChat server process per network since online presence lives in that process.
 
-1. **Google Sign-In** — one-tap sign in/up alongside phone+password. New
-   Google users are asked for a phone number once, then they're in.
-2. **Real email** — verification codes go to the person's actual inbox via
-   Resend or SMTP (Gmail App Password). Nothing is printed to the terminal
-   anymore.
-3. **True per-WiFi isolation + DMs** — rooms, messages, and "who's online"
-   are now scoped per network (see below), and you can DM anyone currently
-   on your network, not just chat in rooms.
-4. **Cloud database** — MongoDB Atlas (free M0 tier) instead of a local
-   `lowdb` JSON file, so the server can run anywhere.
-5. **Polish** — Framer Motion animations on login, room switches, sending
-   messages, and logout; a proper divider/Google-button layout; live typing
-   indicators for DMs too.
+## Host on your Wi-Fi
 
-## Important architecture note: how "same WiFi" is now detected
+1. Copy `server/.env.example` to `server/.env` for a new installation. For an existing installation, keep the current configuration and update any missing settings.
+2. Set `MONGODB_URI` to a reachable MongoDB instance and set `JWT_SECRET` to a randomly generated secret. You can generate one with `openssl rand -hex 32`. Set `LAN_INVITE_CODE` with a random code from `openssl rand -hex 16` for invite signup. The alternative email signup uses SMTP or a verified Resend sender. The server accepts either local MongoDB or MongoDB Atlas.
+3. Install dependencies, build the client, and start the server from the project root.
 
-The old version only worked if *you* ran the Node server on a laptop
-plugged into the office/home WiFi — it checked whether each device's
-*private* IP (192.168.x.x, etc.) was in range, and only ever compared IPs
-against each other on that one physical network. That's also why v1 leaked
-messages across networks: nothing was actually scoping rooms/messages by
-which network people were on — every device that could reach the server at
-all shared the same rooms.
+   ```sh
+   npm --prefix server ci
+   npm --prefix client ci
+   npm --prefix client run build
+   ./start-server.sh
+   ```
 
-Now that the data lives in the cloud, the server can run from anywhere, and
-devices reach it over the internet instead of the local subnet. So "same
-WiFi" is now detected differently:
+4. Find the host's local IPv4 address in its Wi-Fi settings. Open `http://<host-ip>:3001` on the host and on other devices connected to the same LAN. If `PORT` is set, use that port. Keep the host awake and allow inbound access to that port on the LAN in its firewall.
 
-- Every device connected to the same router shares that router's one
-  **public IP address** (that's just how home/office WiFi + NAT works).
-  We use that public IP as the `networkId` — rooms, messages, and the
-  "who's online" list are all scoped to it.
-- If you *do* still self-host on a real local network with private IPs,
-  we fall back to grouping by subnet (first 3 octets), so local dev/testing
-  behaves the same as before.
+Other devices open the host's LAN address. On a host with one IPv4 LAN interface, opening LanChat via `localhost` joins the same workspace. If the host has several LAN interfaces, set `LAN_INTERFACE` to the interface that localhost should join, for example `en0` on this Mac. Set `LAN_NETWORK_ID` to a stable value if you want to keep one workspace across interface or subnet changes. To keep existing room history, set it to the exact old network ID. The LAN workspace keeps its existing rooms and messages. Earlier `lan-127.0.0` and `net-…` workspace history stays under its original ID.
 
-This means: your **account** is yours forever (phone/email login works from
-anywhere), but the **rooms, messages, and contact list you see are tied to
-whichever WiFi you're currently on**. Move to a different WiFi and you'll
-see that network's rooms — which is exactly the "only chat with people on
-this WiFi" behavior that was asked for, just made compatible with a shared
-cloud backend. See `server/middleware/network.js` for the implementation.
+The Network panel displays the host’s current Wi-Fi name when the operating system exposes it. Set `LAN_NETWORK_NAME` to the Wi-Fi name when automatic detection is unavailable. The panel lists devices with an active, signed-in LanChat connection. Several tabs from one LAN address count as one device, and the same account can appear on multiple devices. A complete list of devices associated with the Wi-Fi needs the router's client list.
 
-## Stack
+Chat access is based on the direct peer address and the host interface's IPv4 subnet. Devices on guest Wi-Fi with client isolation may be unable to reach one another. Use the host on a trusted LAN. For an ongoing installation where users enter real credentials, set `HTTPS_CERT_FILE` and `HTTPS_KEY_FILE` to the absolute paths of a certificate chain and private key trusted by your devices. Then open the HTTPS address that matches the certificate. Keep the application port private.
 
-- **Backend**: Node.js + Express + Socket.IO + Mongoose (MongoDB Atlas)
-- **Frontend**: React + Framer Motion
-- **Auth**: Phone + password, or Google Sign-In, both requiring a
-  verified email (via OTP for phone signup; Google already verifies it)
+## Accounts
 
-## Setup
+With `LAN_INVITE_CODE` set, people on the LAN create an account using the host’s invite code, name, phone number, and password. They can then return using the phone number and password. An account pending email verification can finish through **Create account** with the same phone number and password plus the invite code.
 
-### 1. MongoDB Atlas (free)
-1. Sign up at https://www.mongodb.com/cloud/atlas/register
-2. Create a free **M0** cluster
-3. **Database Access** → add a database user + password
-4. **Network Access** → allow `0.0.0.0/0` (the server may run from
-   anywhere, or behind a home WiFi with a changing IP)
-5. Copy the connection string (Drivers → Node.js)
+With `LAN_INVITE_CODE` empty, phone and password signup uses email verification. Configure one mail provider in `server/.env`:
 
-### 2. Email — pick ONE
-- **Resend** (easiest): sign up at https://resend.com → API Keys → create
-  one → put it in `RESEND_API_KEY`
-- **Gmail SMTP**: turn on 2FA, create an App Password at
-  https://myaccount.google.com/apppasswords, use your Gmail address as
-  `SMTP_USER` and the App Password as `SMTP_PASS`
+- Resend with `RESEND_API_KEY` and a verified sender in `EMAIL_FROM`.
+- SMTP with `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, and `EMAIL_FROM`.
 
-### 3. Google Sign-In
-1. https://console.cloud.google.com/apis/credentials
-2. Create Credentials → OAuth client ID → Web application
-3. Add your frontend URL (e.g. `http://localhost:3000`) under
-   **Authorized JavaScript origins**
-4. Copy the Client ID into **both** `server/.env` (`GOOGLE_CLIENT_ID`) and
-   `client/.env` (`REACT_APP_GOOGLE_CLIENT_ID`) — they must match
+Google sign-in is optional. Copy `client/.env.example` to `client/.env`. Match its `REACT_APP_GOOGLE_CLIENT_ID` to `GOOGLE_CLIENT_ID` on the server and register the browser origin in Google Cloud before building. Google sign-in requires a supported origin such as HTTPS on a domain or HTTP on localhost for development. On a plain HTTP LAN address the app shows the phone and password flow.
 
-### 4. Configure and run
+## Development
 
-```bash
-# Server
-cd server
-cp .env.example .env    # fill in MONGODB_URI, email, Google Client ID, JWT_SECRET
-npm install
-node index.js
-
-# Client (new terminal)
-cd client
-cp .env.example .env    # fill in REACT_APP_GOOGLE_CLIENT_ID
-npm install
-npm start
-```
-
-Open `http://localhost:3000`. Anyone else on the same WiFi who opens the
-same URL (or your deployed URL) will land in the same rooms and can DM you.
-
-## Deploying so it works for real WiFi networks
-
-For the public-IP based network detection to matter, the server needs to be
-reachable over the internet (e.g. Render, Railway, Fly.io, a small VPS) —
-otherwise everyone testing from `localhost` looks like the same "network"
-anyway, which is fine for local development. Point the client's
-`REACT_APP_SERVER_URL` (or just serve the React build from the same Express
-app) at your deployed backend URL.
-
-## Feature tour
-
-- **Rooms** — General/Random auto-created per network, plus custom rooms
-- **Direct Messages** — tap anyone currently online on your network to DM
-  them; conversations persist and reopen with history
-- **Typing indicators** — in both rooms and DMs
-- **Presence** — live online/offline per network, per room
-- **Animations** — smooth transitions for login success, switching rooms,
-  sending messages, and logging out
-
-## Ideas for what to add next
-- Push notifications (web push) for new DMs when the tab isn't focused
-- Image/file sharing (S3 or Cloudinary free tier)
-- Message reactions & read receipts
-- "Nearby networks" merge — if two Wi-Fi routers are on the same building,
-  let an admin manually link their networkIds together
-- Rate limiting on OTP requests/login attempts (helpful against abuse)
-- Admin/moderator role for rooms (mute, kick, delete messages)
+Run `./start-server.sh` and `./start-client.sh` in separate terminals and open `http://localhost:3000`. The React development server proxies API and Socket.IO traffic to `http://127.0.0.1:3001`. Set `CLIENT_ORIGIN=http://localhost:3000` to allow a WebSocket upgrade from the development server. To run the development client against a separate API origin, export `REACT_APP_SERVER_URL` before running `./start-client.sh` and set `CLIENT_ORIGIN` to the development client origin. The production build uses its own origin.

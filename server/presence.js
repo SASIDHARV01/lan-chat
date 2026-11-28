@@ -1,5 +1,5 @@
 // Tracks who is currently online, per socket, per network.
-// socketId -> { userId, name, avatar, avatarColor, networkId, roomId }
+// Each socket stores its account, network, device address, and active room.
 const onlineBySocket = new Map();
 
 function setOnline(socketId, info) {
@@ -20,6 +20,23 @@ function usersOnNetwork(networkId, excludeUserId) {
   return [...seen.values()];
 }
 
+function devicesOnNetwork(networkId, currentAddress) {
+  const devices = new Map();
+  for (const [socketId, info] of onlineBySocket) {
+    if (info.networkId !== networkId || !info.deviceAddress) continue;
+    if (!devices.has(info.deviceAddress)) {
+      devices.set(info.deviceAddress, {
+        id: socketId,
+        name: info.deviceName,
+        current: info.deviceAddress === currentAddress,
+        accounts: new Map()
+      });
+    }
+    devices.get(info.deviceAddress).accounts.set(info.userId, info.name);
+  }
+  return [...devices.values()].map(device => ({ ...device, accounts: [...device.accounts.values()] }));
+}
+
 function usersInRoom(networkId, roomId) {
   const seen = new Map();
   for (const info of onlineBySocket.values()) {
@@ -37,4 +54,4 @@ function isUserOnline(networkId, userId) {
   return false;
 }
 
-module.exports = { onlineBySocket, setOnline, removeSocket, usersOnNetwork, usersInRoom, isUserOnline };
+module.exports = { onlineBySocket, setOnline, removeSocket, usersOnNetwork, devicesOnNetwork, usersInRoom, isUserOnline };
