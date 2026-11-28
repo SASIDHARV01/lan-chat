@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: lanchat
+    runtime: node
+    plan: free
+    buildCommand: npm --prefix server ci && npm --prefix client ci && npm --prefix client run build
+    startCommand: npm --prefix server start
+    healthCheckPath: /healthz
+    envVars:
+      - key: LANCHAT_MODE
+        value: hosted
+      - key: LAN_NETWORK_NAME
+        value: Wi-Fi workspace
+      - key: JWT_SECRET
+        generateValue: true
+      - key: LAN_INVITE_CODE
+        generateValue: true
+      - key: LANCHAT_GATEWAY_KEY
+        generateValue: true
+      - key: LANCHAT_HOSTED_DB_URI
+        sync: false
+      - key: LANCHAT_LOCAL_URL
+        sync: false

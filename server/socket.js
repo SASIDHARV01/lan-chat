@@ -5,7 +5,6 @@ const Conversation = require('./models/Conversation');
 const User = require('./models/User');
 const presence = require('./presence');
 const { resolveSession } = require('./middleware/auth');
-const { networkFor } = require('./middleware/network');
 
 const roomChannel = id => `room:${id}`;
 const userChannel = (network, id) => `user:${network}:${id}`;
@@ -20,9 +19,9 @@ function deviceName(agent = '') {
   return 'Connected device';
 }
 
-module.exports = function socketHandler(io) {
+module.exports = function socketHandler(io, getConnection) {
   io.use(async (socket, next) => {
-    const peer = networkFor(socket.request.socket);
+    const peer = getConnection(socket.request);
     if (!peer) return next(new Error('NETWORK_REQUIRED'));
     socket.networkId = peer.networkId;
     socket.deviceAddress = peer.deviceAddress;
